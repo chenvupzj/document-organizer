@@ -33,18 +33,25 @@ const hasLoadedSavedDocuments = ref(false); // 是否曾載入資料
 const savedError = ref(""); //載入資料時的錯誤訊息
 
 // 篩選 Excel 預覽資料
+const previewStatusFilter = ref("all");
 const filteredRows = computed(() => {
   if (!previewResult.value) return [];
 
   const keyword = searchKeyword.value.trim().toLowerCase();
 
-  if (!keyword) return previewResult.value.rows;
-
   return previewResult.value.rows.filter((row) => {
     const documentNo = String(row["文件編號"] ?? "").toLowerCase();
     const documentName = String(row["文件名稱"] ?? "").toLowerCase();
 
-    return documentNo.includes(keyword) || documentName.includes(keyword);
+    const matchesKeyword =
+      !keyword || documentNo.includes(keyword) || documentName.includes(keyword);
+
+    const matchesStatus =
+      previewStatusFilter.value === "all" ||
+      (previewStatusFilter.value === "normal" && row["檢查結果"] === "正常") ||
+      (previewStatusFilter.value === "issue" && row["檢查結果"] !== "正常");
+
+    return matchesKeyword && matchesStatus;
   });
 });
 
@@ -55,6 +62,12 @@ const isSaving = ref(false);
 const isSaved = ref(false);
 const saveMessage = ref("");
 const saveError = ref("");
+
+// 清空展示資料狀態
+const isClearingSaved = ref(false);
+const clearSavedMessage = ref("");
+const clearSavedError = ref("");
+const fileInput = ref(null);
 
 // 使用者選擇檔案時
 function handleFileChange(event) {
@@ -159,6 +172,49 @@ async function loadSavedDocuments() {
     isLoadingSaved.value = false;
   }
 }
+
+// 清空資料庫中的所有文件資料
+async function clearSavedDocuments() {
+  const confirmed = window.confirm("確定清空資料庫中的所有文件資料？此操作無法復原。");
+
+  if (!confirmed) return;
+
+  isClearingSaved.value = true;
+  clearSavedMessage.value = "";
+  clearSavedError.value = "";
+
+  try {
+    const response = await fetch("http://127.0.0.1:8000/documents", {
+      method: "DELETE",
+    });
+
+    const result = await response.json();
+
+    if (!response.ok) {
+      throw new Error(result.detail || "清空資料失敗");
+    }
+
+    savedDocuments.value = [];
+    savedSearchKeyword.value = "";
+    hasLoadedSavedDocuments.value = false;
+    selectedFile.value = null;
+    previewResult.value = null;
+    searchKeyword.value = "";
+    isSaved.value = false;
+    saveMessage.value = "";
+    saveError.value = "";
+
+    if (fileInput.value) {
+      fileInput.value.value = "";
+    }
+
+    clearSavedMessage.value = `已清空 ${result.deleted_count} 筆資料`;
+  } catch (error) {
+    clearSavedError.value = error instanceof Error ? error.message : "清空資料時發生錯誤";
+  } finally {
+    isClearingSaved.value = false;
+  }
+}
 </script>
 
 <template>
@@ -175,15 +231,20 @@ async function loadSavedDocuments() {
 
       <label class="file-picker">
         <span>選擇 Excel 檔案</span>
-        <input type="file" accept=".xlsx,.xls" @change="handleFileChange" />
+        <input ref="fileInput" type="file" accept=".xlsx,.xls" @change="handleFileChange" />
       </label>
 
       <p class="file-note">支援 .xlsx、.xls 格式</p>
       <p v-if="selectedFile">已選擇：{{ selectedFile.name }}</p>
 
-      <button type="button" :disabled="!selectedFile || isUploading" @click="uploadAndPreview">
-        {{ isUploading ? "上傳中..." : "上傳並預覽" }}
+      <button
+        type="button"
+        :disabled="!selectedFile || isUploading || previewResult"
+        @click="uploadAndPreview"
+      >
+        {{ isUploading ? "上傳中..." : previewResult ? "已完成預覽" : "上傳並預覽" }}
       </button>
+
       <button
         v-if="previewResult"
         type="button"
@@ -206,24 +267,14 @@ async function loadSavedDocuments() {
         placeholder="搜尋文件編號或名稱"
       />
 
-      <p v-if="previewResult">
-        顯示 {{ filteredRows.length }} / {{ previewResult.row_count }} 筆資料
-      </p>
-      <input
-        v-if="savedDocuments.length"
-        v-model="savedSearchKeyword"
-        type="search"
-        placeholder="搜尋已儲存的文件編號或名稱"
-      />
-
-      <select v-if="savedDocuments.length" v-model="savedStatusFilter">
+      <select v-if="previewResult" v-model="previewStatusFilter">
         <option value="all">全部狀態</option>
         <option value="normal">正常</option>
         <option value="issue">異常</option>
       </select>
 
-      <p v-if="savedDocuments.length">
-        顯示 {{ filteredSavedDocuments.length }} / {{ savedDocuments.length }} 筆資料
+      <p v-if="previewResult">
+        顯示 {{ filteredRows.length }} / {{ previewResult.row_count }} 筆資料
       </p>
 
       <p v-if="savedDocuments.length && filteredSavedDocuments.length === 0">找不到符合的資料。</p>
@@ -256,12 +307,44 @@ async function loadSavedDocuments() {
         {{ isLoadingSaved ? "讀取中..." : "從資料庫載入資料" }}
       </button>
 
+      <button
+        type="button"
+        :disabled="isClearingSaved || isSaving || isUploading"
+        @click="clearSavedDocuments"
+      >
+        {{ isClearingSaved ? "清除中..." : "清空展示資料" }}
+      </button>
+
+      <p v-if="clearSavedMessage">{{ clearSavedMessage }}</p>
+      <p v-if="clearSavedError">{{ clearSavedError }}</p>
+
       <p v-if="savedError">{{ savedError }}</p>
 
       <section v-if="hasLoadedSavedDocuments">
         <h2>已儲存的文件</h2>
         <p v-if="savedDocuments.length">共 {{ savedDocuments.length }} 筆資料</p>
         <p v-else>目前沒有已儲存的資料。</p>
+
+        <input
+          v-if="savedDocuments.length"
+          v-model="savedSearchKeyword"
+          type="search"
+          placeholder="搜尋已儲存的文件編號或名稱"
+        />
+
+        <select v-if="savedDocuments.length" v-model="savedStatusFilter">
+          <option value="all">全部狀態</option>
+          <option value="normal">正常</option>
+          <option value="issue">異常</option>
+        </select>
+
+        <p v-if="savedDocuments.length">
+          顯示 {{ filteredSavedDocuments.length }} / {{ savedDocuments.length }} 筆資料
+        </p>
+
+        <p v-if="savedDocuments.length && filteredSavedDocuments.length === 0">
+          找不到符合的資料。
+        </p>
 
         <table v-if="savedDocuments.length">
           <thead>
@@ -278,7 +361,9 @@ async function loadSavedDocuments() {
               <td>{{ document.document_no ?? "—" }}</td>
               <td>{{ document.document_name ?? "—" }}</td>
               <td>{{ document.revision ?? "—" }}</td>
-              <td>{{ document.check_result }}</td>
+              <td :class="document.check_result === '正常' ? 'cell-normal' : 'cell-error'">
+                {{ document.check_result }}
+              </td>
               <td>{{ document.source_file }}</td>
             </tr>
           </tbody>
@@ -320,6 +405,7 @@ body {
 h1 {
   margin: 0;
   font-size: 32px;
+  color: #54749b;
 }
 
 .description {
@@ -329,7 +415,7 @@ h1 {
 
 .panel {
   padding: 28px;
-  border: 1px solid #e2e7ee;
+  border: 1px solid #a8b0d3;
   border-radius: 12px;
   background: white;
 }
@@ -337,6 +423,7 @@ h1 {
 h2 {
   margin: 0;
   font-size: 20px;
+  color: #254a72;
 }
 
 .hint,

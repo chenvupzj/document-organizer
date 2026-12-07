@@ -27,7 +27,7 @@ app = FastAPI(title="文件整理工具 API")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
-    allow_methods=["GET", "POST"],
+    allow_methods=["GET", "POST", "DELETE"],
     allow_headers=["*"],
 )
 
@@ -119,6 +119,41 @@ def list_documents():
             status_code=500,
             detail=f"查詢文件資料失敗：{error}",
         ) from error
+    finally:
+        if cursor:
+            cursor.close()
+        if connection:
+            connection.close()
+
+
+# 清空展示資料(展示用)
+@app.delete("/documents")
+def clear_documents():
+    connection = None
+    cursor = None
+
+    try:
+        connection = get_db_connection()
+        cursor = connection.cursor()
+
+        cursor.execute("DELETE FROM documents")
+        deleted_count = cursor.rowcount
+        connection.commit()
+
+        return {
+            "message": "展示資料已清空",
+            "deleted_count": deleted_count,
+        }
+
+    except mysql.connector.Error as error:
+        if connection:
+            connection.rollback()
+
+        raise HTTPException(
+            status_code=500,
+            detail=f"清除文件資料失敗：{error}",
+        ) from error
+
     finally:
         if cursor:
             cursor.close()
